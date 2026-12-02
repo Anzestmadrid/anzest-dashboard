@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Anzest · Sala de mandos</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#291308">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Anzest">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+:root{color-scheme:light;--ink:#291308;--bg:#F1EBDD;--muted:#76655a;--line:#d9cfbf;--crit:#a2311b}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);font:15px/1.5 "Helvetica Neue",Arial,sans-serif}
+main{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px calc(24px + env(safe-area-inset-bottom))}
+form{width:100%;max-width:340px;display:flex;flex-direction:column;gap:14px}
+.logo{width:64px;height:64px;border-radius:16px;align-self:center;margin-bottom:4px}
+h1{font:500 22px/1.2 ui-monospace,Menlo,monospace;text-align:center;margin:0 0 8px;letter-spacing:-.01em}
+label{display:flex;flex-direction:column;gap:6px;font:500 12px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+input[type=text],input[type=password]{font:16px "Helvetica Neue",Arial,sans-serif;padding:11px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+input:focus-visible,button:focus-visible{outline:2px solid #b5561c;outline-offset:2px}
+.rem{flex-direction:row;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font:14px "Helvetica Neue",Arial,sans-serif;color:var(--ink)}
+.rem input{width:18px;height:18px;accent-color:var(--ink)}
+button{font:500 14px ui-monospace,Menlo,monospace;padding:12px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);cursor:pointer}
+button[disabled]{opacity:.6;cursor:wait}
+#err{min-height:1.5em;color:var(--crit);font-size:14px;text-align:center;margin:0}
+.foot{font-size:12px;color:var(--muted);text-align:center;margin:8px 0 0}
+</style>
+</head>
+<body>
+<main>
+<form id="f" autocomplete="on">
+  <img class="logo" src="icons/icon-192.png" alt="">
+  <h1>Sala de mandos</h1>
+  <label>Usuario<input id="u" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+  <label>Contraseña<input id="p" type="password" name="password" autocomplete="current-password" required></label>
+  <label class="rem"><input id="r" type="checkbox"> Recordar en este dispositivo</label>
+  <button id="b" type="submit">Entrar</button>
+  <p id="err" role="alert"></p>
+  <p class="foot">Datos cifrados · actualizados 02/12/2026 12:24</p>
+</form>
+</main>
+<script>
+(() => {
+  const KEYNAME = "anzest-key";
+  const ITER = 600000;
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const toB64 = a => btoa(String.fromCharCode(...new Uint8Array(a)));
+  const store = { get(k) { try { return sessionStorage.getItem(k) || localStorage.getItem(k) } catch (_) { return null } },
+    set(k, v, remember) { try { (remember ? localStorage : sessionStorage).setItem(k, v) } catch (_) {} },
+    clear(k) { try { sessionStorage.removeItem(k); localStorage.removeItem(k) } catch (_) {} } };
+
+  async function getPack() {
+    const r = await fetch("app.enc.json", { cache: "no-cache" });
+    if (!r.ok) throw new Error("No se pudo descargar el dashboard");
+    return r.json();
+  }
+  // AES-256-CBC + HMAC-SHA256: key = 64 bytes (32 cifrado + 32 HMAC). null si la clave no vale.
+  async function unseal(key, box) {
+    key = new Uint8Array(key);
+    const iv = b64(box.iv), ct = b64(box.ct), msg = new Uint8Array(iv.length + ct.length);
+    msg.set(iv); msg.set(ct, iv.length);
+    const mk = await crypto.subtle.importKey("raw", key.slice(32, 64), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    if (!await crypto.subtle.verify("HMAC", mk, b64(box.tag), msg)) return null;
+    const ek = await crypto.subtle.importKey("raw", key.slice(0, 32), "AES-CBC", false, ["decrypt"]);
+    return crypto.subtle.decrypt({ name: "AES-CBC", iv }, ek, ct);
+  }
+  async function unwrap(pack, user, pass) {
+    const enc = new TextEncoder().encode(user.trim().toLowerCase() + "\n" + pass);
+    const base = await crypto.subtle.importKey("raw", enc, "PBKDF2", false, ["deriveBits"]);
+    for (const k of pack.keys) {
+      const kek = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: b64(k.salt), iterations: ITER }, base, 512);
+      const raw = await unseal(kek, k);
+      if (raw) return raw;
+    }
+    return null;
+  }
+  async function openApp(pack, rawKey) {
+    const gz = await unseal(rawKey, pack.data);
+    if (!gz) throw new Error("Clave guardada no válida");
+    const txt = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    const { html, db } = JSON.parse(txt);
+    window.__ANZEST_DB = db;
+    const shim = "<script>(" + webDb.toString() + ")();<\/script>";
+    const page = html.replace(/<script/i, shim + "\n<script")
+      .replace(/<head>/i, '<head><link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#291308"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Anzest">');
+    document.open(); document.write(page); document.close();
+  }
+
+  // Base de datos de solo lectura con los datos descifrados (imita window.claude.use("db")).
+  function webDb() {
+    const DATA = window.__ANZEST_DB || {};
+    const clone = v => v == null ? v : JSON.parse(JSON.stringify(v));
+    const ro = () => Promise.reject(Object.assign(new Error("Versión web de solo lectura: edita en claude.ai"), { code: "invalid_argument" }));
+    const docSnap = (c, id) => ({ id, exists: !!(DATA[c] && id in DATA[c]), data: () => clone((DATA[c] || {})[id]) });
+    const colSnap = c => { const docs = Object.keys(DATA[c] || {}).map(id => docSnap(c, id)); return { docs, size: docs.length, empty: !docs.length, forEach: f => docs.forEach(f) }; };
+    const docRef = (c, id) => ({ id, get: async () => docSnap(c, id), set: ro, update: ro, delete: ro,
+      onSnapshot(cb) { setTimeout(() => cb(docSnap(c, id))); return () => {}; } });
+    const colRef = c => ({ doc: id => docRef(c, id), add: ro, get: async () => colSnap(c),
+      onSnapshot(cb) { setTimeout(() => cb(colSnap(c))); return () => {}; } });
+    const db = { collection: colRef, doc: p => { const [c, id] = p.split("/"); return docRef(c, id); } };
+    const user = { can: async () => false, id: "web", name: "Web" };
+    window.claude = { web: true, use: async n => n === "db" ? db : n === "user" ? user : null };
+    window.addEventListener("load", () => {
+      if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+      const bar = document.createElement("div");
+      bar.innerHTML = 'Solo lectura · datos del 02/12/2026 12:24 · <button type="button" style="font:inherit;color:inherit;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer">Salir</button>';
+      bar.style.cssText = "position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:99;font:12px ui-monospace,Menlo,monospace;background:#291308;color:#F1EBDD;padding:5px 12px;border-radius:999px;opacity:.9;white-space:nowrap";
+      bar.querySelector("button").onclick = () => { try { sessionStorage.removeItem("anzest-key"); localStorage.removeItem("anzest-key"); } catch (_) {} location.reload(); };
+      document.body.appendChild(bar);
+    });
+  }
+
+  const $ = id => document.getElementById(id);
+  const saved = store.get(KEYNAME);
+  if (saved) {
+    getPack().then(pack => openApp(pack, b64(saved))).catch(() => { store.clear(KEYNAME); $("err").textContent = "Vuelve a entrar."; });
+  }
+  $("f").addEventListener("submit", async e => {
+    e.preventDefault();
+    $("b").disabled = true; $("b").textContent = "Comprobando…"; $("err").textContent = "";
+    try {
+      const pack = await getPack();
+      const raw = await unwrap(pack, $("u").value, $("p").value);
+      if (!raw) { $("err").textContent = "Usuario o contraseña incorrectos."; $("b").disabled = false; $("b").textContent = "Entrar"; return; }
+      store.set(KEYNAME, toB64(raw), $("r").checked);
+      await openApp(pack, raw);
+      return;
+    } catch (err) { if ($("err")) $("err").textContent = err.message || "Error al abrir"; }
+    if ($("b")) { $("b").disabled = false; $("b").textContent = "Entrar"; }
+  });
+})();
+</script>
+</body>
+</html>
