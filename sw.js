@@ -1,7 +1,7 @@
 // Service worker de la web app Anzest: la pantalla de acceso y los iconos se
 // sirven desde caché. Los datos y el dashboard vienen de Supabase (otro origen)
 // y nunca se guardan aquí.
-const CACHE = "anzest-20261203122533";
+const CACHE = "anzest-20261203130935";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
   "icons/maskable-512.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"];
 
