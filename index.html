@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Anzest · Sala de mandos</title>
 <meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#291308">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32">
@@ -22,117 +23,232 @@ form{width:100%;max-width:340px;display:flex;flex-direction:column;gap:14px}
 .logo{width:64px;height:64px;border-radius:16px;align-self:center;margin-bottom:4px}
 h1{font:500 22px/1.2 ui-monospace,Menlo,monospace;text-align:center;margin:0 0 8px;letter-spacing:-.01em}
 label{display:flex;flex-direction:column;gap:6px;font:500 12px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
-input[type=text],input[type=password]{font:16px "Helvetica Neue",Arial,sans-serif;padding:11px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+input[type=email],input[type=password]{font:16px "Helvetica Neue",Arial,sans-serif;padding:11px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
 input:focus-visible,button:focus-visible{outline:2px solid #b5561c;outline-offset:2px}
 .rem{flex-direction:row;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font:14px "Helvetica Neue",Arial,sans-serif;color:var(--ink)}
 .rem input{width:18px;height:18px;accent-color:var(--ink)}
 button{font:500 14px ui-monospace,Menlo,monospace;padding:12px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);cursor:pointer}
+button.link{background:none;color:var(--muted);padding:0;text-decoration:underline;font-size:12px}
 button[disabled]{opacity:.6;cursor:wait}
-#err{min-height:1.5em;color:var(--crit);font-size:14px;text-align:center;margin:0}
+.msg{min-height:1.5em;font-size:14px;text-align:center;margin:0}
+.msg.err{color:var(--crit)}
 .foot{font-size:12px;color:var(--muted);text-align:center;margin:8px 0 0}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
 <main>
-<form id="f" autocomplete="on">
-  <img class="logo" src="icons/icon-192.png" alt="">
-  <h1>Sala de mandos</h1>
-  <label>Usuario<input id="u" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-  <label>Contraseña<input id="p" type="password" name="password" autocomplete="current-password" required></label>
-  <label class="rem"><input id="r" type="checkbox"> Recordar en este dispositivo</label>
-  <button id="b" type="submit">Entrar</button>
-  <p id="err" role="alert"></p>
-  <p class="foot">Datos cifrados · actualizados 02/12/2026 12:24</p>
-</form>
+  <form id="login" hidden>
+    <img class="logo" src="icons/icon-192.png" alt="">
+    <h1>Sala de mandos</h1>
+    <label>Email<input id="email" type="email" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Contraseña<input id="pass" type="password" name="password" autocomplete="current-password" required></label>
+    <label class="rem"><input id="rem" type="checkbox" checked> Recordar en este dispositivo</label>
+    <button id="go" type="submit">Entrar</button>
+    <p id="msg" class="msg" role="alert"></p>
+    <button id="forgot" class="link" type="button">He olvidado la contraseña</button>
+    <p class="foot">Conexión cifrada · datos en tiempo real</p>
+  </form>
+  <form id="setpw" hidden>
+    <img class="logo" src="icons/icon-192.png" alt="">
+    <h1>Nueva contraseña</h1>
+    <label>Contraseña (mínimo 12 caracteres)<input id="pw1" type="password" autocomplete="new-password" minlength="12" required></label>
+    <label>Repítela<input id="pw2" type="password" autocomplete="new-password" minlength="12" required></label>
+    <button id="save" type="submit">Guardar y entrar</button>
+    <p id="msg2" class="msg" role="alert"></p>
+  </form>
+  <p id="loading" class="foot">Cargando…</p>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 (() => {
-  const KEYNAME = "anzest-key";
-  const ITER = 600000;
-  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  const toB64 = a => btoa(String.fromCharCode(...new Uint8Array(a)));
-  const store = { get(k) { try { return sessionStorage.getItem(k) || localStorage.getItem(k) } catch (_) { return null } },
-    set(k, v, remember) { try { (remember ? localStorage : sessionStorage).setItem(k, v) } catch (_) {} },
-    clear(k) { try { sessionStorage.removeItem(k); localStorage.removeItem(k) } catch (_) {} } };
+  const SUPABASE_URL = "https://swpnnbztqxqcaqsdrcdr.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_Z2n9IZBFPnr-TJI1WgG24g_kdsh9fYP";   // clave pública: la base solo responde a usuarios con sesión y socios
+  const $ = id => document.getElementById(id);
+  const REM = "anzest-remember";
+  const remembered = () => { try { return localStorage.getItem(REM) !== "0"; } catch (_) { return true; } };
+  // La sesión se guarda en localStorage si se marca «Recordar», si no en sessionStorage
+  const storage = {
+    getItem: k => { try { return (remembered() ? localStorage : sessionStorage).getItem(k); } catch (_) { return null; } },
+    setItem: (k, v) => { try { (remembered() ? localStorage : sessionStorage).setItem(k, v); } catch (_) {} },
+    removeItem: k => { try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch (_) {} }
+  };
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { storage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
+  });
+  window.__SB = sb;
 
-  async function getPack() {
-    const r = await fetch("app.enc.json", { cache: "no-cache" });
-    if (!r.ok) throw new Error("No se pudo descargar el dashboard");
-    return r.json();
-  }
-  // AES-256-CBC + HMAC-SHA256: key = 64 bytes (32 cifrado + 32 HMAC). null si la clave no vale.
-  async function unseal(key, box) {
-    key = new Uint8Array(key);
-    const iv = b64(box.iv), ct = b64(box.ct), msg = new Uint8Array(iv.length + ct.length);
-    msg.set(iv); msg.set(ct, iv.length);
-    const mk = await crypto.subtle.importKey("raw", key.slice(32, 64), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    if (!await crypto.subtle.verify("HMAC", mk, b64(box.tag), msg)) return null;
-    const ek = await crypto.subtle.importKey("raw", key.slice(0, 32), "AES-CBC", false, ["decrypt"]);
-    return crypto.subtle.decrypt({ name: "AES-CBC", iv }, ek, ct);
-  }
-  async function unwrap(pack, user, pass) {
-    const enc = new TextEncoder().encode(user.trim().toLowerCase() + "\n" + pass);
-    const base = await crypto.subtle.importKey("raw", enc, "PBKDF2", false, ["deriveBits"]);
-    for (const k of pack.keys) {
-      const kek = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: b64(k.salt), iterations: ITER }, base, 512);
-      const raw = await unseal(kek, k);
-      if (raw) return raw;
+  const show = id => { ["login", "setpw", "loading"].forEach(x => $(x).hidden = x !== id); };
+  const say = (el, t, err = true) => { $(el).textContent = t; $(el).className = "msg" + (err ? " err" : ""); };
+  const needsPassword = /type=(recovery|invite)/.test(location.hash);
+
+  async function openApp() {
+    show("loading");
+    const { data, error } = await sb.rpc("app_page", { p_name: "dashboard" });
+    if (error || !data) {
+      if (error && /permission_denied/.test(error.message)) {
+        await sb.auth.signOut();
+        show("login"); say("msg", "Esta cuenta no tiene acceso al dashboard.");
+      } else { show("login"); say("msg", "No se pudo cargar el dashboard. Reintenta."); }
+      return;
     }
-    return null;
-  }
-  async function openApp(pack, rawKey) {
-    const gz = await unseal(rawKey, pack.data);
-    if (!gz) throw new Error("Clave guardada no válida");
-    const txt = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
-    const { html, db } = JSON.parse(txt);
-    window.__ANZEST_DB = db;
-    const shim = "<script>(" + webDb.toString() + ")();<\/script>";
-    const page = html.replace(/<script/i, shim + "\n<script")
-      .replace(/<head>/i, '<head><link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#291308"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Anzest">');
+    const shim = "<script>(" + supabaseDb.toString() + ")();<\/script>";
+    const page = data.html.replace(/<script/i, shim + "\n<script")
+      .replace(/<head>/i, '<head><link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#291308"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Anzest"><meta name="referrer" content="no-referrer">');
     document.open(); document.write(page); document.close();
   }
 
-  // Base de datos de solo lectura con los datos descifrados (imita window.claude.use("db")).
-  function webDb() {
-    const DATA = window.__ANZEST_DB || {};
+  // ------------------------------------------------------------------
+  // Adaptador: imita window.claude.use("db") (API tipo Firestore) sobre
+  // la API RPC de Supabase. Cambios en tiempo real vía public.db_changes.
+  // ------------------------------------------------------------------
+  function supabaseDb() {
+    const sb = window.__SB;
+    const CACHE = {};            // colección -> Map(id -> data)
+    const LOADING = {};          // colección -> Promise
+    const LISTENERS = [];        // {col, id|null, cb, err}
     const clone = v => v == null ? v : JSON.parse(JSON.stringify(v));
-    const ro = () => Promise.reject(Object.assign(new Error("Versión web de solo lectura: edita en claude.ai"), { code: "invalid_argument" }));
-    const docSnap = (c, id) => ({ id, exists: !!(DATA[c] && id in DATA[c]), data: () => clone((DATA[c] || {})[id]) });
-    const colSnap = c => { const docs = Object.keys(DATA[c] || {}).map(id => docSnap(c, id)); return { docs, size: docs.length, empty: !docs.length, forEach: f => docs.forEach(f) }; };
-    const docRef = (c, id) => ({ id, get: async () => docSnap(c, id), set: ro, update: ro, delete: ro,
-      onSnapshot(cb) { setTimeout(() => cb(docSnap(c, id))); return () => {}; } });
-    const colRef = c => ({ doc: id => docRef(c, id), add: ro, get: async () => colSnap(c),
-      onSnapshot(cb) { setTimeout(() => cb(colSnap(c))); return () => {}; } });
+    const mapErr = e => {
+      const m = (e && e.message) || String(e);
+      const code = /permission_denied|JWT|401/.test(m) ? "permission_denied"
+        : /invalid_argument|no existe|P0002/.test(m) || (e && (e.code === "P0002" || e.code === "22023")) ? "invalid_argument"
+        : "unavailable";
+      return Object.assign(new Error(m), { code });
+    };
+    const docSnap = (c, id) => { const m = CACHE[c] || new Map(); return { id, exists: m.has(id), data: () => clone(m.get(id)) }; };
+    const colSnap = c => {
+      const docs = [...(CACHE[c] || new Map()).keys()].sort().map(id => docSnap(c, id));
+      return { docs, size: docs.length, empty: !docs.length, forEach: f => docs.forEach(f) };
+    };
+    const emit = c => LISTENERS.forEach(l => {
+      if (l.col !== c) return;
+      try { l.cb(l.id == null ? colSnap(c) : docSnap(c, l.id)); } catch (e) { console.error(e); }
+    });
+    async function fetchCol(c) {
+      const { data, error } = await sb.rpc("db_list", { p_collection: c });
+      if (error) throw mapErr(error);
+      CACHE[c] = new Map((data || []).map(x => [x.id, x.data]));
+      emit(c);
+    }
+    const load = c => CACHE[c] ? Promise.resolve() : (LOADING[c] || (LOADING[c] = fetchCol(c).finally(() => { delete LOADING[c]; })));
+    const timers = {};
+    const refetch = c => { clearTimeout(timers[c]); timers[c] = setTimeout(() => fetchCol(c).catch(e => console.warn("refetch", c, e)), 350); };
+    const watched = () => new Set(LISTENERS.map(l => l.col));
+
+    // Tiempo real + respaldo por sondeo y al volver a la pestaña
+    sb.channel("db_changes").on("postgres_changes", { event: "*", schema: "public", table: "db_changes" }, p => {
+      const c = (p.new && p.new.collection) || (p.old && p.old.collection);
+      if (c && watched().has(c)) refetch(c);
+    }).subscribe();
+    const refreshAll = () => watched().forEach(refetch);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshAll(); });
+    setInterval(refreshAll, 5 * 60 * 1000);
+
+    async function write(c, id, fn, rpc, args) {
+      await load(c);
+      const before = CACHE[c].has(id) ? clone(CACHE[c].get(id)) : undefined;
+      fn(CACHE[c]); emit(c);                                  // optimista
+      const { error } = await sb.rpc(rpc, args);
+      if (error) {
+        if (before === undefined) CACHE[c].delete(id); else CACHE[c].set(id, before);
+        emit(c); throw mapErr(error);
+      }
+    }
+    const stripDeletes = o => {
+      for (const k of Object.keys(o)) {
+        const v = o[k];
+        if (v && typeof v === "object" && !Array.isArray(v)) { if (v.__delete__ === true) delete o[k]; else stripDeletes(v); }
+      }
+      return o;
+    };
+    const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(15)), b => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("").slice(0, 20);
+
+    function docRef(c, id) {
+      return {
+        id,
+        async get() { await load(c); return docSnap(c, id); },
+        set(data) { const d = stripDeletes(clone(data)); return write(c, id, m => m.set(id, d), "db_set", { p_collection: c, p_id: id, p_data: d }); },
+        async update(data) {
+          await load(c);
+          if (!CACHE[c].has(id)) throw Object.assign(new Error("No existe"), { code: "invalid_argument" });
+          const patch = clone(data);
+          return write(c, id, m => {
+            const cur = m.get(id) || {};
+            for (const [k, v] of Object.entries(patch)) { if (v && typeof v === "object" && v.__delete__ === true) delete cur[k]; else cur[k] = v; }
+            m.set(id, cur);
+          }, "db_update", { p_collection: c, p_id: id, p_patch: patch });
+        },
+        delete() { return write(c, id, m => m.delete(id), "db_delete", { p_collection: c, p_id: id }); },
+        onSnapshot(cb, err) {
+          const l = { col: c, id, cb }; LISTENERS.push(l);
+          if (CACHE[c]) setTimeout(() => cb(docSnap(c, id))); else load(c).catch(e => err && err(e));
+          return () => { const i = LISTENERS.indexOf(l); if (i >= 0) LISTENERS.splice(i, 1); };
+        }
+      };
+    }
+    function colRef(c) {
+      return {
+        doc: id => docRef(c, id || newId()),
+        async add(data) { const r = docRef(c, newId()); await r.set(data); return r; },
+        async get() { await load(c); return colSnap(c); },
+        onSnapshot(cb, err) {
+          const l = { col: c, id: null, cb }; LISTENERS.push(l);
+          if (CACHE[c]) setTimeout(() => cb(colSnap(c))); else load(c).catch(e => err && err(e));
+          return () => { const i = LISTENERS.indexOf(l); if (i >= 0) LISTENERS.splice(i, 1); };
+        }
+      };
+    }
     const db = { collection: colRef, doc: p => { const [c, id] = p.split("/"); return docRef(c, id); } };
-    const user = { can: async () => false, id: "web", name: "Web" };
+    let ROLE = null;
+    const who = sb.rpc("db_whoami").then(r => { ROLE = r.data && r.data.role; return r.data; });
+    const user = { id: "supabase", name: "Anzest", can: async () => { await who; return ROLE === "admin" || ROLE === "socio"; } };
     window.claude = { web: true, use: async n => n === "db" ? db : n === "user" ? user : null };
+
+    // Sesión caducada o cerrada en otra pestaña → volver a la pantalla de acceso
+    sb.auth.onAuthStateChange(ev => { if (ev === "SIGNED_OUT") location.reload(); });
     window.addEventListener("load", () => {
       if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
       const bar = document.createElement("div");
-      bar.innerHTML = 'Solo lectura · datos del 02/12/2026 12:24 · <button type="button" style="font:inherit;color:inherit;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer">Salir</button>';
+      bar.innerHTML = 'En línea · Supabase · <button type="button" style="font:inherit;color:inherit;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer">Salir</button>';
       bar.style.cssText = "position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:99;font:12px ui-monospace,Menlo,monospace;background:#291308;color:#F1EBDD;padding:5px 12px;border-radius:999px;opacity:.9;white-space:nowrap";
-      bar.querySelector("button").onclick = () => { try { sessionStorage.removeItem("anzest-key"); localStorage.removeItem("anzest-key"); } catch (_) {} location.reload(); };
+      bar.querySelector("button").onclick = () => sb.auth.signOut().finally(() => location.reload());
       document.body.appendChild(bar);
     });
   }
 
-  const $ = id => document.getElementById(id);
-  const saved = store.get(KEYNAME);
-  if (saved) {
-    getPack().then(pack => openApp(pack, b64(saved))).catch(() => { store.clear(KEYNAME); $("err").textContent = "Vuelve a entrar."; });
-  }
-  $("f").addEventListener("submit", async e => {
+  // ---------------------------------------------------------- arranque
+  (async () => {
+    const { data: { session } } = await sb.auth.getSession();
+    if (session && needsPassword) { show("setpw"); return; }
+    if (session) { openApp(); return; }
+    if (needsPassword) { show("login"); say("msg", "El enlace ha caducado. Pide otro con «He olvidado la contraseña»."); return; }
+    show("login");
+  })();
+
+  $("login").addEventListener("submit", async e => {
     e.preventDefault();
-    $("b").disabled = true; $("b").textContent = "Comprobando…"; $("err").textContent = "";
-    try {
-      const pack = await getPack();
-      const raw = await unwrap(pack, $("u").value, $("p").value);
-      if (!raw) { $("err").textContent = "Usuario o contraseña incorrectos."; $("b").disabled = false; $("b").textContent = "Entrar"; return; }
-      store.set(KEYNAME, toB64(raw), $("r").checked);
-      await openApp(pack, raw);
-      return;
-    } catch (err) { if ($("err")) $("err").textContent = err.message || "Error al abrir"; }
-    if ($("b")) { $("b").disabled = false; $("b").textContent = "Entrar"; }
+    try { localStorage.setItem(REM, $("rem").checked ? "1" : "0"); } catch (_) {}
+    $("go").disabled = true; $("go").textContent = "Comprobando…"; say("msg", "");
+    const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim(), password: $("pass").value });
+    $("go").disabled = false; $("go").textContent = "Entrar";
+    if (error) { say("msg", /Invalid login/i.test(error.message) ? "Email o contraseña incorrectos." : "No se pudo entrar: " + error.message); return; }
+    openApp();
+  });
+  $("forgot").addEventListener("click", async () => {
+    const email = $("email").value.trim();
+    if (!email) { say("msg", "Escribe primero tu email."); $("email").focus(); return; }
+    await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    say("msg", "Si el email tiene acceso, recibirás un enlace para crear una contraseña nueva.", false);
+  });
+  $("setpw").addEventListener("submit", async e => {
+    e.preventDefault();
+    if ($("pw1").value !== $("pw2").value) { say("msg2", "No coinciden."); return; }
+    $("save").disabled = true;
+    const { error } = await sb.auth.updateUser({ password: $("pw1").value });
+    $("save").disabled = false;
+    if (error) { say("msg2", error.message); return; }
+    history.replaceState(null, "", location.pathname);
+    openApp();
   });
 })();
 </script>

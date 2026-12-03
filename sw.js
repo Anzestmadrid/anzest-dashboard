@@ -1,7 +1,7 @@
 // Service worker de la web app Anzest: la pantalla de acceso y los iconos se
-// sirven desde caché; el paquete cifrado se pide a la red y, sin conexión,
-// se usa la última copia guardada.
-const CACHE = "anzest-20261202122428";
+// sirven desde caché. Los datos y el dashboard vienen de Supabase (otro origen)
+// y nunca se guardan aquí.
+const CACHE = "anzest-20261203122533";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
   "icons/maskable-512.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"];
 
@@ -15,12 +15,12 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
-  if (url.pathname.endsWith("app.enc.json") || e.request.mode === "navigate") {
+  if (e.request.mode === "navigate") {
     e.respondWith(fetch(e.request).then(r => {
       const copy = r.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy));
+      caches.open(CACHE).then(c => c.put("index.html", copy));
       return r;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match("index.html"))));
+    }).catch(() => caches.match("index.html")));
     return;
   }
   e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
